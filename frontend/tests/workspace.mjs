@@ -1,4 +1,5 @@
 // Run from frontend/. This smoke test owns its browser, servers and SQLite file.
+import { exerciseSpeech } from './speech.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -78,7 +79,9 @@ try {
   await dialog.getByRole('spinbutton').fill('2')
   assert.equal(await dialog.getByRole('button',{name:'Confirm',exact:true}).count(),0)
   await dialog.getByRole('button',{name:'Review correction'}).click()
-  await dialog.getByText(/500.00/).waitFor()
+  // A specified total stays fixed when correcting the quantity.
+  await dialog.getByRole('button',{name:'Confirm',exact:true}).waitFor()
+  await dialog.getByText(/750.00/).waitFor()
   await dialog.getByRole('button',{name:'Cancel'}).click()
   assert.deepEqual(await snapshot(),saved)
   console.log('PASS: ambiguous amount clarified, old quote replaced, cancellation preserves records')
@@ -113,6 +116,11 @@ try {
   assert.equal(await page.getByText('Entry saved to the database.').count(),0)
   assert.deepEqual(await snapshot(),saved)
   console.log('PASS: unavailable API shows a recoverable error')
+  console.log('Native Edge feature detection (no capture):',await page.evaluate(()=>({
+    standard:!!window.SpeechRecognition,prefixed:!!window.webkitSpeechRecognition,
+    synthesis:!!window.speechSynthesis,voices:window.speechSynthesis?.getVoices().map(v=>v.lang)
+  })))
+  await exerciseSpeech(browser,vite.resolvedUrls.local[0],snapshot)
 } finally {
   await browser?.close()
   await vite?.close()

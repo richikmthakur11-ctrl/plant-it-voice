@@ -176,7 +176,12 @@ class NurseryAPI(unittest.TestCase):
                 result = self.interpret(phrase,"bn")
                 self.assertEqual(result["intent"],"RECORD_SALE")
                 self.assertTrue(result["requiresConfirmation"])
-                self.assertEqual(result["preview"],dict(productId="MP",quantity=2,stockAfter=44,
+                preview = result["preview"].copy()
+                basis = preview.pop("priceBasis")
+                terms = preview.pop("explicitPrice")
+                self.assertIn(basis, ("catalog","unit","total"))
+                self.assertEqual(terms is None, basis == "catalog")
+                self.assertEqual(preview,dict(productId="MP",quantity=2,stockAfter=44,
                                                         unitPricePaise=12000,totalPaise=24000))
         self.assertEqual(self.snapshot(),before)
 
@@ -202,13 +207,13 @@ class NurseryAPI(unittest.TestCase):
     def test_clarifications_and_unsupported_commands(self):
         before = self.snapshot()
         for phrase, field in [
-            ("Sold three Snake Plants for 200 rupees","priceBasis"),("Sold 2 SP","price"),
+            ("Sold three Snake Plants for 200 rupees","priceBasis"),
             ("Sell SP","quantity"),("Sell MP for 120 each","quantity"),
-            ("Sell 3 SP at 200 each","price"),("Sell 1 unknown","productId"),("sell 2 plant","productId"),
+            ("Sell 3 SP at 0 each","price"),("Sell 1 unknown","productId"),("sell 2 plant","productId"),
             ("Sell 99 SP","quantity"),("Sell 0 MP","quantity"),("Sell -2 MP","command"),
             ("Sell 1.5 MP","command"),("sell 2 MP and add 1 MP","command"),
             ("Sell 2 MP SP","command"),("sell 2 MP sell 1","command"),
-            ("order pizza","command"),("do not sell 2 MP","command"),("Add 2 MP for ₹40","purchaseCost")
+            ("order pizza","command"),("do not sell 2 MP","command"),("Add 2 MP for ₹40","priceBasis")
         ]:
             with self.subTest(phrase=phrase):
                 result = self.interpret(phrase)
@@ -227,3 +232,50 @@ class NurseryAPI(unittest.TestCase):
         self.assertEqual(self.interpret("Stock of Jade")["productId"],"MP")
         self.assertTrue(self.interpret("Sell 2 Money Plant")["requiresClarification"])
         self.assertEqual(self.interpret("জেড কত আছে")["availableStock"],46)
+
+    def test_custom_prices_costs_and_replays(self):
+        for action, kind, field in [("Sell","sales","sellingPrice"),("Add","inventory/restock","purchaseCost")]:
+            for basis, suffix, expected in [("total","total",20000),("unit","each",60000)]:
+                result = self.interpret(f"{action} 3 MP for 200 rupees {suffix}")
+                preview = result["preview"]
+                self.assertEqual(preview["totalPaise"],expected)
+                entry = {"requestId":str(uuid4()),"quantity":3,"productId":"MP",field:preview["explicitPrice"]}
+                status, snapshot = self.api(kind,entry)
+                self.assertEqual(status,201)
+                if kind == "sales":
+                    self.assertEqual(snapshot["sales"][0]["totalPaise"],expected)
+                else:
+                    self.assertEqual(self.api("inventory/movements")[1][0]["purchaseTotalPaise"],expected)
+                self.assertEqual(self.api(kind,entry)[0],200)
+                self.assertEqual(self.api(kind,{**entry,field:{"basis":basis,"amountPaise":20001}})[0],409)
+        self.assertEqual(self.api("products/MP")[1]["pricePaise"],12000)
+        self.assertEqual(self.interpret("Sold two MP")["preview"]["priceBasis"],"catalog")
+        old = self.snapshot()
+        self.stop()
+        self.start()
+        self.assertEqual(self.snapshot(),old)
+
+    def test_upgrade_existing_v1_database(self):
+        from backend.seed import seed
+        self.stop()
+        self.path = self.path.with_name("legacy.db")
+        schema = Path(__file__).resolve().parents[1].joinpath("schema.sql").read_text()
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript(schema)
+            seed(db)
+            key = str(uuid4())
+            db.execute("INSERT INTO inventory_movements VALUES (?,'SP','sale',-1,123456)",(key,))
+            db.execute("INSERT INTO sales(id,product_id,quantity,unit_price_paise,at) VALUES (?,'SP',1,25000,123456)",(key,))
+            db.execute("UPDATE products SET stock=stock-1 WHERE id='SP'")
+            db.execute("PRAGMA user_version=1")
+            db.commit()
+            def legacy_records():
+                return [db.execute(sql).fetchall() for sql in (
+                    "SELECT * FROM products ORDER BY id","SELECT * FROM inventory_movements ORDER BY id",
+                    "SELECT id,product_id,quantity,unit_price_paise,total_paise,at FROM sales ORDER BY id")]
+            original = legacy_records()
+            self.start()
+            self.assertEqual(legacy_records(),original)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],2)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
+        self.assertEqual(self.api("sales",self.sale(requestId=key,productId="SP",quantity=1,expectedPricePaise=25000))[0],200)

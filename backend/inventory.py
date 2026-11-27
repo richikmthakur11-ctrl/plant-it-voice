@@ -21,7 +21,7 @@ def product(db, pid):
 
 def sales(db):
     return rows(db, """SELECT id,product_id AS productId,quantity,unit_price_paise AS unitPricePaise,
-        total_paise AS totalPaise,at FROM sales ORDER BY at DESC,rowid DESC""")
+        total_paise AS totalPaise,price_basis AS priceBasis,at FROM sales ORDER BY at DESC,rowid DESC""")
 
 
 def daily(db, day: date | None = None):

@@ -6,6 +6,8 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .schemas import Price
+
 Intent = Literal["RECORD_SALE", "ADD_STOCK", "CHECK_STOCK", "DAILY_REVENUE"]
 
 
@@ -16,6 +18,8 @@ class Command(BaseModel):
 
 
 class Preview(BaseModel):
+    priceBasis: Literal['catalog','unit','total','none']
+    explicitPrice: Price | None = None
     productId: str
     quantity: int = Field(ge=1, le=9999)
     stockAfter: int = Field(ge=0)
@@ -175,9 +179,6 @@ class DeterministicProvider:
         sale = intent == "RECORD_SALE"
         price = item["pricePaise"] if sale else None
         if money:
-            if not sale:
-                return ask("purchaseCost", "Restock tracks units only. Remove the cost to review a quantity-only restock.",
-                           "স্টকে শুধু পরিমাণ যোগ হয়। খরচ বাদ দিয়ে আবার যাচাই করুন।")
             markers = {money["prefix"], money["basis"]}
             each = bool(markers & {"each", "per unit", "প্রতি", "করে"})
             total = bool(markers & {"total", "মোট"})
@@ -185,17 +186,17 @@ class DeterministicProvider:
                 return ask("priceBasis", f"Does {money['amount']} rupees mean the total or the unit price? Add ‘total’ or ‘each’.",
                            f"{money['amount']} টাকা মোট দাম নাকি প্রতিটির দাম? ‘মোট’ বা ‘প্রতি’ লিখুন।")
             amount = int(Decimal(money["amount"]) * 100)
-            if amount != (qty*price if total else price):
-                return ask("price", f"The catalog price is ₹{price/100:.2f} each. Check the amount before recording.",
-                           f"তালিকায় প্রতিটির দাম ₹{price/100:.2f}। দাম যাচাই করুন।")
-        elif sale and (verb == "sold" or verb.endswith(("করলাম", "করেছি"))):
-            return ask("price", "What was the sale price? Include rupees and ‘each’ or ‘total’.",
-                       "বিক্রির দাম কত ছিল? টাকার সঙ্গে ‘প্রতি’ বা ‘মোট’ লিখুন।")
+            if not 1 <= amount <= 100000000:
+                return ask("price", "Enter an amount from ₹0.01 through ₹1,000,000.", "০.০১ থেকে ১০,০০,০০০ টাকার মধ্যে দাম লিখুন।")
+            terms = Price(basis="total" if total else "unit", amountPaise=amount)
+            price = amount if each else (amount // qty if amount % qty == 0 else None)
+        else:
+            terms = None
         if sale and qty > item["stock"]:
             return ask("quantity", f"Only {item['stock']} available. Correct the quantity.",
                        f"মাত্র {item['stock']}টি আছে। পরিমাণ সংশোধন করুন।")
-        preview = Preview(productId=item["id"], quantity=qty, unitPricePaise=price,
-                          totalPaise=qty*price if sale else None,
+        preview = Preview(priceBasis=terms.basis if terms else ("catalog" if sale else "none"), explicitPrice=terms, productId=item["id"], quantity=qty, unitPricePaise=price,
+                          totalPaise=terms.total(qty) if terms else (qty*price if sale else None),
                           stockAfter=item["stock"] + (-qty if sale else qty))
         return Interpretation(**fields, unitPricePaise=price, preview=preview, requiresConfirmation=True,
                               message="নিশ্চিত করার আগে লেনদেন যাচাই করুন।" if bn else "Review the transaction before confirming.")

@@ -6,6 +6,8 @@ import { Assistant } from './components/Assistant'
 import { EntryForm } from './components/EntryForm'
 import { Confirmation } from './components/Confirmation'
 
+import { useSpeech } from './services/useSpeech'
+
 const pages = [
   ['dashboard','Dashboard','ড্যাশবোর্ড'], ['inventory','Inventory','ইনভেন্টরি'],
   ['voice','Voice','ভয়েস'], ['sales','Sales','বিক্রি'], ['reports','Reports','রিপোর্ট'],
@@ -18,6 +20,7 @@ function Metric({icon, label, value, detail, tone}: {icon: IconName; label: stri
 
 export default function App() {
   const [lang,setLang] = useState<'en'|'bn'>('en')
+  const speech = useSpeech(lang)
   const t: Translate = (en,bn)=>lang==='en'?en:bn
   useEffect(()=>{document.documentElement.lang=lang},[lang])
   const [page,setPage] = useState<Page>('dashboard')
@@ -43,8 +46,8 @@ export default function App() {
   const [search,setSearch] = useState('')
   const [pending,setPending] = useState<Entry|null>(null)
   const [notice,setNotice] = useState(false)
-  function go(next:Page) {setPage(next);setNotice(false);window.scrollTo(0,0)}
-  function review(entry:Entry) {setNotice(false);setPending(entry)}
+  function go(next:Page) {speech.cancel();speech.silence();setPage(next);setNotice(false);window.scrollTo(0,0)}
+  function review(entry:Entry) {speech.cancel();setNotice(false);setPending(entry)}
   const {products = [],sales = [], lowStockLimit = 5} = state ?? {}
   const now = new Date()
   const money = (n:number)=>new Intl.NumberFormat(lang==='en'?'en-IN':'bn-IN',{style:'currency',currency:'INR',minimumFractionDigits:0,maximumFractionDigits:2}).format(n/100)
@@ -69,7 +72,7 @@ export default function App() {
       <Metric icon="sales" tone="blue" label={t('Sales count','বিক্রির সংখ্যা')} value={String(state.report.saleCount)} detail={t('Transactions today','আজকের লেনদেন')}/>
       <Metric icon="alert" tone="amber" label={t('Low stock','কম স্টক')} value={String(state.lowStockCount)} detail={t('Plants at 5 units or less','৫টি বা কম স্টক আছে')}/>
     </div>}
-    {(dashboard || page==='voice') && <Assistant t={t} expanded={!dashboard} language={lang} review={review} open={()=>go('voice')}/>}
+    {(dashboard || page==='voice') && <Assistant speech={speech} t={t} expanded={!dashboard} language={lang} review={review} open={()=>go('voice')}/>}
     <div className={dashboard?'lower':'stack'}>
     {(dashboard || page==='inventory') && <section className="card"><div className="sectionhead"><h2>{t('Plant inventory','গাছের তালিকা')}</h2><span className="count">{t('5 plants','৫ ধরনের গাছ')}</span></div>
       <label className="search"><Icon name="search" size={17}/><input aria-label={t('Search inventory','গাছ খুঁজুন')} placeholder={t('Search plants…','গাছ খুঁজুন…')} value={search} onChange={e=>setSearch(e.target.value)}/></label>
@@ -85,8 +88,10 @@ export default function App() {
     {(page==='sales'||page==='inventory') && <EntryForm key={page} kind={page==='sales'?'sale':'stock'} products={products} t={t} review={review}/>}
     <footer>{t('Sample nursery · Confirmed entries are saved locally.','নমুনা নার্সারি · নিশ্চিত এন্ট্রি স্থানীয় ডেটাবেসে সংরক্ষিত হয়।')}</footer></>}
     </div></main>
-    {pending && <Confirmation language={lang} entry={pending} products={products} t={t} close={()=>setPending(null)} confirm={async (entry,key,price)=>{
+    {speech.speaking && page!=='voice' && !pending && <button className="primary" onClick={speech.silence}>{t('Stop speaking','বলা বন্ধ করুন')}</button>}
+    {pending && <Confirmation speech={speech} language={lang} entry={pending} products={products} t={t} close={()=>{speech.cancel();speech.silence();setPending(null)}} confirm={async (entry,key,price)=>{
       const updated = await saveEntry(entry,key,price)
+      speech.speak(entry.kind==='sale'?t('Sale saved.','বিক্রি সংরক্ষিত হয়েছে।'):t('Stock added.','স্টক যোগ হয়েছে।'))
       version.current++
       setState(updated);setUnavailable(false);setPending(null);setNotice(true)
     }}/>}

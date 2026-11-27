@@ -31,7 +31,12 @@ def initialize():
                 if statement.strip():
                     db.execute(statement)
             seed(db)
-            db.execute("PRAGMA user_version = 1")
-        elif version != 1:
+            version = 1
+        if version == 1:
+            for statement in Path(__file__).with_name("migrate_v2.sql").read_text().split(";"):
+                if statement.strip():
+                    db.execute(statement)
+            db.execute("PRAGMA user_version = 2")
+        elif version != 2:
             raise RuntimeError("Unsupported nursery database version")
     return path

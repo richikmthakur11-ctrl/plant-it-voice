@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request, Response
 from . import inventory
 from .commands import Command, Interpretation, provider
 from .database import connection
-from .schemas import Entry, SaleEntry
+from .schemas import RestockEntry, SaleEntry
 from .transactions import record
 
 router = APIRouter(prefix="/api")
@@ -51,8 +51,10 @@ def sales(request: Request):
 @router.get("/inventory/movements")
 def movements(request: Request):
     with connection(request.app.state.path) as db:
-        return inventory.rows(db, """SELECT id,product_id AS productId,kind,delta,at
-            FROM inventory_movements ORDER BY at DESC,rowid DESC""")
+        return inventory.rows(db, """SELECT m.id,product_id AS productId,kind,delta,at,
+            c.basis AS costBasis,c.amount_paise AS costAmountPaise,
+            CASE WHEN c.basis='unit' THEN delta*c.amount_paise ELSE c.amount_paise END AS purchaseTotalPaise
+            FROM inventory_movements m LEFT JOIN purchase_costs c ON c.movement_id=m.id ORDER BY at DESC,m.rowid DESC""")
 
 
 @router.get("/reports/daily")
@@ -74,5 +76,5 @@ def sell(entry: SaleEntry, request: Request, response: Response):
 
 
 @router.post("/inventory/restock", status_code=201)
-def restock(entry: Entry, request: Request, response: Response):
+def restock(entry: RestockEntry, request: Request, response: Response):
     return save(request, response, entry)

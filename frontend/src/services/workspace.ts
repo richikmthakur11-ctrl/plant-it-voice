@@ -29,6 +29,8 @@ export function saveEntry(entry: Entry, requestId: string, pricePaise: number) {
   return request(sale ? 'sales' : 'inventory/restock', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ productId: entry.productId, quantity: entry.quantity, requestId,
-      ...(sale && { expectedPricePaise: pricePaise }) }),
+      ...(entry.preview?.explicitPrice
+        ? { [sale ? 'sellingPrice' : 'purchaseCost']: entry.preview.explicitPrice }
+        : sale ? { expectedPricePaise: pricePaise } : {}) }),
   })
 }
