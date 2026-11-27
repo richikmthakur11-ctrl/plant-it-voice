@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react'
-import { loadDemo, lowStockLimit } from './data/demo'
-import { applyEntry } from './services/workspace'
-import type { Entry, Translate } from './types'
+import { useEffect, useRef, useState } from 'react'
+import { loadWorkspace, saveEntry } from './services/workspace'
+import type { Entry, Translate, Workspace } from './types'
 import { Icon, type IconName } from './components/Icon'
 import { Assistant } from './components/Assistant'
 import { EntryForm } from './components/EntryForm'
@@ -22,17 +21,34 @@ export default function App() {
   const t: Translate = (en,bn)=>lang==='en'?en:bn
   useEffect(()=>{document.documentElement.lang=lang},[lang])
   const [page,setPage] = useState<Page>('dashboard')
-  const [state,setState] = useState(loadDemo)
+  const [state,setState] = useState<Workspace|null>(null)
+  const [unavailable,setUnavailable] = useState(false)
+  const version = useRef(0)
+  async function refresh() {
+    const token = ++version.current
+    setUnavailable(false)
+    try {
+      const data = await loadWorkspace()
+      if (token === version.current) setState(data)
+    } catch {
+      if (token === version.current) setUnavailable(true)
+    }
+  }
+  useEffect(()=>{
+    void refresh()
+    window.addEventListener('focus',refresh)
+    const timer = window.setInterval(refresh, 60000)
+    return ()=>{version.current++;window.removeEventListener('focus',refresh);window.clearInterval(timer)}
+  },[])
   const [search,setSearch] = useState('')
   const [pending,setPending] = useState<Entry|null>(null)
   const [notice,setNotice] = useState(false)
   function go(next:Page) {setPage(next);setNotice(false);window.scrollTo(0,0)}
   function review(entry:Entry) {setNotice(false);setPending(entry)}
-  const {products,sales} = state
+  const {products = [],sales = [], lowStockLimit = 5} = state ?? {}
   const now = new Date()
-  const today = sales.filter(s=>new Date(s.at).toDateString()===now.toDateString())
-  const money = (n:number)=>new Intl.NumberFormat(lang==='en'?'en-IN':'bn-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format(n)
-  const date = (time: number, options:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat(lang==='en'?'en-IN':'bn-IN',options).format(time)
+  const money = (n:number)=>new Intl.NumberFormat(lang==='en'?'en-IN':'bn-IN',{style:'currency',currency:'INR',minimumFractionDigits:0,maximumFractionDigits:2}).format(n/100)
+  const date = (time: number, options:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat(lang==='en'?'en-IN':'bn-IN',{...options,timeZone:'Asia/Kolkata'}).format(time)
   const current = pages.find(p=>p[0]===page)!
   const dashboard = page==='dashboard'
   const visible = products.filter(p=>[p.en,p.bn].some(name=>name.toLowerCase().includes(search.toLowerCase().trim())))
@@ -44,29 +60,35 @@ export default function App() {
   </aside><main><div className="topbar"><span><Icon name="sprout" size={17}/>{t('Workspace','কর্মক্ষেত্র')} <i>/</i> <b>{t(current[1],current[2])}</b></span>
     <div className="langs" aria-label="Language">{(['en','bn'] as const).map(l=><button key={l} lang={l} aria-pressed={l===lang} onClick={()=>setLang(l)}>{l==='en'?'English':'বাংলা'}</button>)}</div></div>
     <div className="content"><div className="pagehead"><div><small className="demo"><i/>{t('DEMONSTRATION DATA','ডেমো তথ্য')}</small><h1>{title}</h1></div><span className="date"><Icon name="calendar" size={16}/>{date(now.getTime(),{day:'numeric',month:'short',year:'numeric'})}</span></div>
-    {notice && <p role="status" className="notice">{t('Demo entry saved for this session.','এই সেশনে ডেমো এন্ট্রি সংরক্ষিত হয়েছে।')}</p>}
+    {unavailable && <div role="alert" className="notice">{t('Cannot reach the backend. Start the API and retry.','সার্ভারে সংযোগ নেই। এপিআই চালু করে আবার চেষ্টা করুন।')} <button className="textBtn" onClick={refresh}>{t('Retry','আবার চেষ্টা')}</button></div>}
+    {!state && !unavailable && <p role="status">{t('Loading nursery records…','নার্সারির তথ্য লোড হচ্ছে…')}</p>}
+    {state && <>{notice && <p role="status" className="notice">{t('Entry saved to the database.','এন্ট্রি ডেটাবেসে সংরক্ষিত হয়েছে।')}</p>}
     {(dashboard || page==='reports') && <div className="metrics">
-      <Metric icon="wallet" tone="mint" label={t("Today’s revenue","আজকের আয়")} value={money(today.reduce((sum,s)=>sum+s.total,0))} detail={t('Recorded sales today','আজকের বিক্রির মোট মূল্য')}/>
-      <Metric icon="sprout" tone="sage" label={t('Total inventory','মোট স্টক')} value={String(products.reduce((sum,p)=>sum+p.stock,0))} detail={t('Units across 5 plants','৫ ধরনের গাছের মোট সংখ্যা')}/>
-      <Metric icon="sales" tone="blue" label={t('Sales count','বিক্রির সংখ্যা')} value={String(today.length)} detail={t('Transactions today','আজকের লেনদেন')}/>
-      <Metric icon="alert" tone="amber" label={t('Low stock','কম স্টক')} value={String(products.filter(p=>p.stock<=lowStockLimit).length)} detail={t('Plants at 5 units or less','৫টি বা কম স্টক আছে')}/>
+      <Metric icon="wallet" tone="mint" label={t("Today’s revenue","আজকের আয়")} value={money(state.report.revenuePaise)} detail={t('Recorded sales today','আজকের বিক্রির মোট মূল্য')}/>
+      <Metric icon="sprout" tone="sage" label={t('Total inventory','মোট স্টক')} value={String(state.totalInventory)} detail={t('Units across 5 plants','৫ ধরনের গাছের মোট সংখ্যা')}/>
+      <Metric icon="sales" tone="blue" label={t('Sales count','বিক্রির সংখ্যা')} value={String(state.report.saleCount)} detail={t('Transactions today','আজকের লেনদেন')}/>
+      <Metric icon="alert" tone="amber" label={t('Low stock','কম স্টক')} value={String(state.lowStockCount)} detail={t('Plants at 5 units or less','৫টি বা কম স্টক আছে')}/>
     </div>}
     {(dashboard || page==='voice') && <Assistant t={t} expanded={!dashboard} products={products} review={review} open={()=>go('voice')}/>}
     <div className={dashboard?'lower':'stack'}>
     {(dashboard || page==='inventory') && <section className="card"><div className="sectionhead"><h2>{t('Plant inventory','গাছের তালিকা')}</h2><span className="count">{t('5 plants','৫ ধরনের গাছ')}</span></div>
       <label className="search"><Icon name="search" size={17}/><input aria-label={t('Search inventory','গাছ খুঁজুন')} placeholder={t('Search plants…','গাছ খুঁজুন…')} value={search} onChange={e=>setSearch(e.target.value)}/></label>
       <div className="overflow-x-auto"><table><thead><tr>{[t('Plant','গাছ'),t('Stock','স্টক'),t('Price','দাম'),t('Status','অবস্থা')].map(x=><th key={x}>{x}</th>)}</tr></thead>
-      <tbody>{visible.map((p,i)=><tr key={p.id}><td><span className={'plantTile tint'+(i%3)}><Icon name="sprout" size={16}/></span>{t(p.en,p.bn)}</td><td>{p.stock}</td><td>{money(p.price)}</td><td><span className={p.stock<=lowStockLimit?'pill low':'pill'}>{p.stock<=lowStockLimit?t('Low stock','কম স্টক'):t('In stock','মজুত')}</span></td></tr>)}</tbody></table></div>
+      <tbody>{visible.map((p,i)=><tr key={p.id}><td><span className={'plantTile tint'+(i%3)}><Icon name="sprout" size={16}/></span>{t(p.en,p.bn)}</td><td>{p.stock}</td><td>{money(p.pricePaise)}</td><td><span className={p.stock<=lowStockLimit?'pill low':'pill'}>{p.stock<=lowStockLimit?t('Low stock','কম স্টক'):t('In stock','মজুত')}</span></td></tr>)}</tbody></table></div>
       {!visible.length && <p className="pad">{t('No matching plants.','কোনো গাছ মেলেনি।')}</p>}</section>}
     {(dashboard || page==='sales' || page==='reports') && <section className="card"><div className="sectionhead"><h2>{page==='reports'?t('Revenue by plant','গাছ অনুযায়ী আয়'):dashboard?t('Recent sales','সাম্প্রতিক বিক্রি'):t('Sales history','বিক্রির ইতিহাস')}</h2>{dashboard && <button className="textBtn" onClick={()=>go('sales')}>{t('View all','সব দেখুন')} ↗</button>}</div>
-    {page==='reports'?products.map(p=><div className="saleRow" key={p.id}><b>{t(p.en,p.bn)}</b><strong>{money(today.filter(s=>s.productId===p.id).reduce((sum,s)=>sum+s.total,0))}</strong></div>):
+    {page==='reports'?products.map(p=><div className="saleRow" key={p.id}><b>{t(p.en,p.bn)}</b><strong>{money(state.report.byProduct.find(row=>row.productId===p.id)?.revenuePaise ?? 0)}</strong></div>):
     (dashboard?sales.slice(0,4):sales).map(s=>{
       const p=products.find(p=>p.id===s.productId)!
-      return <div className="saleRow" key={s.id}><div><b>{t(p.en,p.bn)}</b><small>{date(s.at,{hour:'numeric',minute:'2-digit'})} · {s.quantity} {t(s.quantity===1?'unit':'units','টি')}</small></div><strong>{money(s.total)}</strong></div>
+      return <div className="saleRow" key={s.id}><div><b>{t(p.en,p.bn)}</b><small>{date(s.at,{hour:'numeric',minute:'2-digit'})} · {s.quantity} {t(s.quantity===1?'unit':'units','টি')}</small></div><strong>{money(s.totalPaise)}</strong></div>
     })}</section>}</div>
     {(page==='sales'||page==='inventory') && <EntryForm key={page} kind={page==='sales'?'sale':'stock'} products={products} t={t} review={review}/>}
-    <footer>{t('Demo workspace · Changes reset on refresh.','ডেমো কর্মক্ষেত্র · রিফ্রেশ করলে পরিবর্তন মুছে যাবে।')}</footer>
+    <footer>{t('Sample nursery · Confirmed entries are saved locally.','নমুনা নার্সারি · নিশ্চিত এন্ট্রি স্থানীয় ডেটাবেসে সংরক্ষিত হয়।')}</footer></>}
     </div></main>
-    {pending && <Confirmation entry={pending} products={products} t={t} close={()=>setPending(null)} confirm={entry=>{setState(applyEntry(state,entry));setPending(null);setNotice(true)}}/>}
+    {pending && <Confirmation entry={pending} products={products} t={t} close={()=>setPending(null)} confirm={async (entry,key,price)=>{
+      const updated = await saveEntry(entry,key,price)
+      version.current++
+      setState(updated);setUnavailable(false);setPending(null);setNotice(true)
+    }}/>}
   </div>
 }

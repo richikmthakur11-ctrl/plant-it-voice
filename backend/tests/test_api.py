@@ -1,0 +1,162 @@
+"""Black-box HTTP tests. Each test owns a temporary database and server process."""
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+from backend.database import connection
+
+
+class NurseryAPI(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "nursery.db"
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.start()
+        self.addCleanup(self.stop)
+
+    def start(self):
+        self.server = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "backend.main:app", "--port", str(self.port),
+             "--host", "127.0.0.1", "--log-level", "warning", "--no-access-log"],
+            env={**os.environ, "PLANT_IT_DB": str(self.path)},
+        )
+        for _ in range(120):
+            if self.server.poll() is not None:
+                self.fail("Server exited during startup")
+            try:
+                if self.api("health")[0] == 200:
+                    return
+            except (ConnectionError, URLError):
+                pass
+            time.sleep(0.05)
+        self.stop()
+        self.fail("Server did not start")
+
+    def stop(self):
+        self.server.terminate()
+        self.server.wait(timeout=10)
+
+    def api(self, path, body=None):
+        request = Request(f"http://127.0.0.1:{self.port}/api/{path}",
+                          data=None if body is None else json.dumps(body).encode(),
+                          headers={"Content-Type": "application/json"})
+        try:
+            with urlopen(request, timeout=6) as response:
+                return response.status, json.load(response)
+        except HTTPError as err:
+            with err:
+                return err.code, json.load(err)
+
+    def sale(self, **changes):
+        return {"productId": "MP", "quantity": 2, "expectedPricePaise": 12000,
+                "requestId": str(uuid4()), **changes}
+
+    def snapshot(self):
+        return self.api("dashboard")[1], self.api("inventory/movements")[1]
+
+    def test_seed_and_foreign_keys(self):
+        data, movements = self.snapshot()
+        self.assertEqual([p["stock"] for p in data["products"]], [32,46,5,18,3])
+        self.assertEqual((len(data["sales"]), len(movements), data["lowStockCount"]), (5,10,2))
+        self.assertEqual(self.api("products")[1], data["products"])
+        with connection(self.path) as db:
+            self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_confirm_refresh_and_process_restart(self):
+        body = self.sale()
+        status, saved = self.api("sales", body)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.api("products/MP")[1]["stock"], 44)
+        self.assertEqual(saved["sales"][0]["totalPaise"], 24000)
+        self.assertEqual(saved["sales"][0]["id"], body["requestId"])
+        self.assertEqual(self.api("dashboard")[1], saved)  # Fresh page's data request
+        before_restart = self.snapshot()
+        self.stop()
+        self.start()
+        self.assertEqual(self.snapshot(), before_restart)
+        self.assertEqual(self.api("sales", body)[0], 200)
+        self.assertEqual(self.snapshot(), before_restart)
+
+    def test_restock_and_duplicate(self):
+        entry = {"requestId": str(uuid4()), "quantity": 3, "productId": "PL"}
+        self.assertEqual(self.api("inventory/restock", entry)[0], 201)
+        self.assertEqual(self.api("inventory/restock", entry)[0], 200)
+        self.assertEqual(self.api("products/PL")[1]["stock"], 6)
+        self.assertEqual(len(self.api("sales")[1]), 5)
+        self.assertEqual(self.api("inventory/movements")[1][0]["delta"], 3)
+
+    def test_invalid_requests_are_read_only(self):
+        before = self.snapshot()
+        for field, values in {"quantity": [0,-1,1.5,"2",True,10000],
+                              "expectedPricePaise": [0,-1,1.5,"12000",True],
+                              "productId": ["","?"], "requestId":["wrong"]}.items():
+            for value in values:
+                with self.subTest(field=field,value=value):
+                    self.assertEqual(self.api("sales", self.sale(**{field:value}))[0], 422)
+        for change, code in [({"productId":"unknown"},404), ({"quantity":47},409),
+                             ({"expectedPricePaise":1},409), ({"totalPaise":1},422)]:
+            self.assertEqual(self.api("sales", self.sale(**change))[0], code)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_duplicate_and_conflicting_reuse(self):
+        entry = self.sale()
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.api("sales",entry)[0], range(2)))
+        self.assertEqual(sorted(results), [200,201])
+        before = self.snapshot()
+        self.assertEqual(self.api("sales",{**entry,"quantity":3})[0],409)
+        self.assertEqual(self.api("inventory/restock",{k:v for k,v in entry.items() if k!="expectedPricePaise"})[0],409)
+        self.assertEqual(self.snapshot(),before)
+        self.assertEqual(self.api("products/MP")[1]["stock"],44)
+
+    def test_competing_sales_cannot_oversell(self):
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.api("sales",self.sale(quantity=46))[0], range(2)))
+        self.assertEqual(sorted(results),[201,409])
+        self.assertEqual(self.api("products/MP")[1]["stock"],0)
+
+    def test_failure_after_stock_update_rolls_back(self):
+        before = self.snapshot()
+        with connection(self.path, write=True) as db:
+            db.execute("""CREATE TRIGGER fail_sale BEFORE INSERT ON sales
+                       BEGIN SELECT RAISE(ABORT,'injected test failure'); END""")
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(Request(f"http://127.0.0.1:{self.port}/api/sales",data=json.dumps(self.sale()).encode(),
+                            headers={"Content-Type":"application/json"}))
+        self.assertEqual(ctx.exception.code,500)
+        ctx.exception.close()
+        self.assertEqual(self.snapshot(),before)
+
+    def test_reports_and_kolkata_boundary(self):
+        day = "2020-02-02"
+        start = int(datetime(2020,2,1,18,30,tzinfo=timezone.utc).timestamp()*1000)
+        with connection(self.path,write=True) as db:
+            for at, qty in [(start-1,1),(start,2),(start+86400000-1,3),(start+86400000,4)]:
+                key = str(uuid4())
+                db.execute("INSERT INTO inventory_movements VALUES (?,'MP','sale',?,?)",(key,-qty,at))
+                db.execute("INSERT INTO sales(id,product_id,quantity,unit_price_paise,at) VALUES (?,'MP',?,12000,?)",(key,qty,at))
+                db.execute("UPDATE products SET stock=stock-? WHERE id='MP'",(qty,))
+        result = self.api("reports/daily?day="+day)[1]
+        self.assertEqual((result["revenuePaise"],result["saleCount"]),(60000,2))
+        dashboard = self.api("dashboard")[1]
+        self.assertEqual(dashboard["report"],self.api("reports/daily")[1])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT SUM(stock) FROM products").fetchone()[0],dashboard["totalInventory"])
+            self.assertEqual(dashboard["report"]["revenuePaise"],216000)

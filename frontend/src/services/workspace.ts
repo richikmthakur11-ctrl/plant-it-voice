@@ -1,16 +1,27 @@
 import type { Entry, Workspace } from '../types'
 
-// The UI consumes one snapshot. A future API can return the same shape after a write.
-export function applyEntry(state: Workspace, entry: Entry): Workspace {
-  const product = state.products.find(p => p.id === entry.productId)
-  const { quantity } = entry
-  if (!product || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999)
-    throw new Error('quantity')
-  if (entry.kind === 'sale' && quantity > product.stock) throw new Error('stock')
-  const change = entry.kind === 'sale' ? -quantity : quantity
-  const products = state.products.map(p => p.id === product.id ? { ...p, stock: p.stock + change } : p)
-  const sales = entry.kind === 'sale' ? [{
-    id: crypto.randomUUID(), productId: product.id, quantity, total: product.price * quantity, at: Date.now(),
-  }, ...state.sales] : state.sales
-  return { products, sales }
+export class ApiError extends Error {
+  constructor(public status: number, detail: string) { super(detail) }
+}
+
+async function request(path: string, options?: RequestInit): Promise<Workspace> {
+  const response = await fetch('/api/' + path, {
+    cache: 'no-store', signal: AbortSignal.timeout(12000), ...options,
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    throw new ApiError(response.status, typeof body.detail === 'string' ? body.detail : 'Invalid entry')
+  }
+  return response.json()
+}
+
+export const loadWorkspace = () => request('dashboard')
+
+export function saveEntry(entry: Entry, requestId: string, pricePaise: number) {
+  const sale = entry.kind === 'sale'
+  return request(sale ? 'sales' : 'inventory/restock', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ productId: entry.productId, quantity: entry.quantity, requestId,
+      ...(sale && { expectedPricePaise: pricePaise }) }),
+  })
 }
