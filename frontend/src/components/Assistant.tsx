@@ -1,24 +1,50 @@
-import { useState } from 'react'
-import type { Entry, Product, Translate } from '../types'
+import { useEffect, useRef, useState } from 'react'
+import type { Entry, Translate } from '../types'
+import { interpretCommand } from '../services/workspace'
 import { Icon } from './Icon'
 
-type Props = { t: Translate; products: Product[]; review: (entry: Entry) => void; expanded: boolean; open: () => void }
-export function Assistant({t, products, review, expanded, open}: Props) {
+type Props = { t: Translate; language: 'en'|'bn'; review: (entry: Entry) => void; expanded: boolean; open: () => void }
+export function Assistant({t, language, review, expanded, open}: Props) {
   const [command, setCommand] = useState('')
   const [transcript, setTranscript] = useState('')
   const [message, setMessage] = useState('')
   const example = t('Sell 2 Money Plant', 'বিক্রি ২ মানি প্ল্যান্ট')
-  function preview() {
-    const normalized = command.trim().replace(/[০-৯]/g, n => String('০১২৩৪৫৬৭৮৯'.indexOf(n)))
-    const match = /^(sell|add|বিক্রি|যোগ)\s+(\d+)\s+(.+)$/iu.exec(normalized)
-    const product = products.find(p => [p.en.toLowerCase(), p.bn].includes(match?.[3].trim().toLowerCase() ?? ''))
-    setTranscript(command.trim())
-    if (!match || !product || +match[2] < 1 || +match[2] > 9999) {
-      setMessage(t('Use Sell or Add, a quantity (1–9999), then a listed plant name.', 'বিক্রি বা যোগ, পরিমাণ (১–৯৯৯৯), তারপর তালিকার গাছের নাম লিখুন।'))
-      return
+  const [loading, setLoading] = useState(false)
+  const [priceQuestion, setPriceQuestion] = useState(false)
+  const revision = useRef(0)
+  useEffect(()=>{
+    setMessage('');setPriceQuestion(false);setLoading(false)
+    return ()=>{revision.current++}
+  },[language,expanded])
+  function edit(text: string) {
+    revision.current++
+    setCommand(text);setMessage('');setPriceQuestion(false);setLoading(false)
+  }
+  async function preview(text = command) {
+    const token = ++revision.current
+    setTranscript(text.trim());setMessage('');setPriceQuestion(false);setLoading(true)
+    try {
+      const result = await interpretCommand(text,language)
+      if (token !== revision.current) return
+      const draft = result.preview
+      if (result.requiresConfirmation && draft) {
+        review({kind:result.intent==='RECORD_SALE'?'sale':'stock', productId:draft.productId,
+          quantity:draft.quantity, preview:draft})
+      } else {
+        setMessage(result.message)
+        setPriceQuestion(result.missingInformation.includes('priceBasis'))
+      }
+    } catch {
+      if (token === revision.current) setMessage(t('Cannot interpret this command. Check the API and retry.',
+        'কমান্ড যাচাই করা যায়নি। সার্ভার দেখে আবার চেষ্টা করুন।'))
+    } finally {
+      if (token === revision.current) setLoading(false)
     }
-    setMessage('')
-    review({kind: /^(sell|বিক্রি)$/i.test(match[1]) ? 'sale' : 'stock', productId: product.id, quantity: +match[2]})
+  }
+  function clarify(basis: string) {
+    const revised = command.trim().replace(/[?!।]+$/,'')+' '+basis
+    edit(revised)
+    void preview(revised)
   }
   return <section className="assistant">
     <div className="assistantTop">
@@ -31,10 +57,11 @@ export function Assistant({t, products, review, expanded, open}: Props) {
       <button className="mic" disabled aria-label={t('Microphone unavailable in demo','ডেমোতে মাইক্রোফোন বন্ধ')}><Icon name="voice" size={34}/></button>
       <small>{t('Microphone offline','মাইক্রোফোন বন্ধ')}</small></div>
     </div>
-    {expanded && <div className="commandBody"><label htmlFor="command">{t('Typed demo command','ডেমো কমান্ড লিখুন')}</label>
-      <div className="inputRow"><input id="command" value={command} onChange={e=>setCommand(e.target.value)} placeholder={example}/><button className="primary" disabled={!command.trim()} onClick={preview}>{t('Review','দেখুন')}</button></div>
-      <button className="textBtn" onClick={()=>setCommand(example)}>{t('Use example','উদাহরণ ব্যবহার করুন')} · {example}</button>
+    {expanded && <div className="commandBody"><label htmlFor="command">{t('Typed command','কমান্ড লিখুন')}</label>
+      <div className="inputRow"><input id="command" value={command} maxLength={400} onChange={e=>edit(e.target.value)} placeholder={example}/><button className="primary" disabled={!command.trim() || loading} onClick={()=>preview()}>{loading?t('Checking…','যাচাই হচ্ছে…'):t('Review','দেখুন')}</button></div>
+      <button className="textBtn" onClick={()=>edit(example)}>{t('Use example','উদাহরণ ব্যবহার করুন')} · {example}</button>
       <p>{t('Typed commands use fixed patterns. Speech and AI are unavailable in this demo.','নির্দিষ্ট ছকে কমান্ড লিখুন। এই ডেমোতে ভয়েস ও এআই বন্ধ।')}</p>
-      <p><strong>{t('Transcript (typed)','ট্রান্সক্রিপ্ট (লিখিত)')}</strong> · {transcript || t('Awaiting command','কমান্ডের অপেক্ষায়')}</p><p role="status">{message}</p></div>}
+      <p><strong>{t('Transcript (typed)','ট্রান্সক্রিপ্ট (লিখিত)')}</strong> · {transcript || t('Awaiting command','কমান্ডের অপেক্ষায়')}</p><p role="status">{message}</p>
+      {priceQuestion && <div className="actions"><button onClick={()=>clarify('each')}>{t('Unit price','প্রতিটির দাম')}</button><button onClick={()=>clarify('total')}>{t('Total price','মোট দাম')}</button></div>}</div>}
   </section>
 }

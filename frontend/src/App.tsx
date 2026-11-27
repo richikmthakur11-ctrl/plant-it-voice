@@ -69,7 +69,7 @@ export default function App() {
       <Metric icon="sales" tone="blue" label={t('Sales count','বিক্রির সংখ্যা')} value={String(state.report.saleCount)} detail={t('Transactions today','আজকের লেনদেন')}/>
       <Metric icon="alert" tone="amber" label={t('Low stock','কম স্টক')} value={String(state.lowStockCount)} detail={t('Plants at 5 units or less','৫টি বা কম স্টক আছে')}/>
     </div>}
-    {(dashboard || page==='voice') && <Assistant t={t} expanded={!dashboard} products={products} review={review} open={()=>go('voice')}/>}
+    {(dashboard || page==='voice') && <Assistant t={t} expanded={!dashboard} language={lang} review={review} open={()=>go('voice')}/>}
     <div className={dashboard?'lower':'stack'}>
     {(dashboard || page==='inventory') && <section className="card"><div className="sectionhead"><h2>{t('Plant inventory','গাছের তালিকা')}</h2><span className="count">{t('5 plants','৫ ধরনের গাছ')}</span></div>
       <label className="search"><Icon name="search" size={17}/><input aria-label={t('Search inventory','গাছ খুঁজুন')} placeholder={t('Search plants…','গাছ খুঁজুন…')} value={search} onChange={e=>setSearch(e.target.value)}/></label>
@@ -85,7 +85,7 @@ export default function App() {
     {(page==='sales'||page==='inventory') && <EntryForm key={page} kind={page==='sales'?'sale':'stock'} products={products} t={t} review={review}/>}
     <footer>{t('Sample nursery · Confirmed entries are saved locally.','নমুনা নার্সারি · নিশ্চিত এন্ট্রি স্থানীয় ডেটাবেসে সংরক্ষিত হয়।')}</footer></>}
     </div></main>
-    {pending && <Confirmation entry={pending} products={products} t={t} close={()=>setPending(null)} confirm={async (entry,key,price)=>{
+    {pending && <Confirmation language={lang} entry={pending} products={products} t={t} close={()=>setPending(null)} confirm={async (entry,key,price)=>{
       const updated = await saveEntry(entry,key,price)
       version.current++
       setState(updated);setUnavailable(false);setPending(null);setNotice(true)

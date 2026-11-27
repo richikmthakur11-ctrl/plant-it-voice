@@ -65,6 +65,48 @@ try {
   assert.equal(saved.report.revenuePaise,initial.report.revenuePaise+24000)
   console.log('PASS: lost-response retry records one sale and reload shows persisted stock')
 
+  await page.getByRole('button',{name:'Open assistant'}).click()
+  const input = page.locator('#command')
+  const review = page.getByRole('button',{name:'Review',exact:true})
+  await input.fill('Sold three Snake Plants for 750 rupees')
+  await review.click()
+  await page.getByText(/mean the total or the unit price/).waitFor()
+  await page.getByRole('button',{name:'Total price',exact:true}).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText(/750.00/).waitFor()
+  await dialog.getByRole('button',{name:'Correct',exact:true}).click()
+  await dialog.getByRole('spinbutton').fill('2')
+  assert.equal(await dialog.getByRole('button',{name:'Confirm',exact:true}).count(),0)
+  await dialog.getByRole('button',{name:'Review correction'}).click()
+  await dialog.getByText(/500.00/).waitFor()
+  await dialog.getByRole('button',{name:'Cancel'}).click()
+  assert.deepEqual(await snapshot(),saved)
+  console.log('PASS: ambiguous amount clarified, old quote replaced, cancellation preserves records')
+
+  let release
+  const gate = new Promise(resolve=>{release=resolve})
+  await page.route('**/api/commands/interpret',async route=>{
+    const response = await route.fetch()
+    await gate
+    await route.fulfill({response})
+  },{times:1})
+  await input.fill('Sell one SP')
+  const started = page.waitForRequest('**/api/commands/interpret')
+  await review.click()
+  await started
+  await input.fill('How many Snake Plants are left?')
+  const finished = page.waitForResponse('**/api/commands/interpret')
+  release()
+  await finished
+  await review.click()
+  await page.getByText('Snake Plant: 32 in stock.').waitFor()
+  assert.equal(await dialog.count(),0)
+  await input.fill("Today's revenue")
+  await review.click()
+  await page.getByText("Today's revenue: ₹2400.00").waitFor()
+  assert.deepEqual(await snapshot(),saved)
+  console.log('PASS: editing invalidates pending interpretation and both read queries are read-only')
+
   await page.route('**/api/dashboard',r=>r.abort())
   await page.reload()
   await page.getByRole('alert').filter({hasText:'Cannot reach the backend'}).waitFor()

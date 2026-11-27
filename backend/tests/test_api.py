@@ -160,3 +160,70 @@ class NurseryAPI(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT SUM(stock) FROM products").fetchone()[0],dashboard["totalInventory"])
             self.assertEqual(dashboard["report"]["revenuePaise"],216000)
+
+    def interpret(self, text, language="en"):
+        status, result = self.api("commands/interpret", {"text":text,"language":language})
+        self.assertEqual(status,200)
+        return result
+
+    def test_bilingual_sale_previews(self):
+        before = self.snapshot()
+        phrases = ["Sell two Money Plants", "বিক্রি ২ মানি প্ল্যান্ট", "sell ২টি মানি প্ল্যান্ট",
+                   "দুটি মানি প্ল্যান্ট ১২০ টাকা প্রতি বিক্রি করেছি", "sold two MP for 240 rupees total",
+                   "SELL ２ MONEY PLANTS"]
+        for phrase in phrases:
+            with self.subTest(phrase=phrase):
+                result = self.interpret(phrase,"bn")
+                self.assertEqual(result["intent"],"RECORD_SALE")
+                self.assertTrue(result["requiresConfirmation"])
+                self.assertEqual(result["preview"],dict(productId="MP",quantity=2,stockAfter=44,
+                                                        unitPricePaise=12000,totalPaise=24000))
+        self.assertEqual(self.snapshot(),before)
+
+    def test_stock_and_revenue_commands(self):
+        before = self.snapshot()
+        for phrase in ["restock three Peace Lilies","ADD ৩ PL to stock","তিনটি পিস লিলি যোগ করুন"]:
+            result = self.interpret(phrase)
+            self.assertEqual(result["intent"],"ADD_STOCK")
+            self.assertEqual(result["preview"]["stockAfter"],6)
+            self.assertIsNone(result["unitPricePaise"])
+        for phrase in ["How many Money Plants are left?", "মানি প্ল্যান্টের স্টক কত?", "stock of MP"]:
+            result = self.interpret(phrase)
+            self.assertEqual(result["intent"],"CHECK_STOCK")
+            self.assertEqual(result["availableStock"],46)
+            self.assertFalse(result["requiresConfirmation"])
+        for phrase in ["আজকের আয় কত?", "Today's revenue", "আজকের revenue কত"]:
+            result = self.interpret(phrase,"bn")
+            self.assertEqual(result["intent"],"DAILY_REVENUE")
+            self.assertEqual(result["revenuePaise"],before[0]["report"]["revenuePaise"])
+            self.assertIn("আয়",result["message"])
+        self.assertEqual(self.snapshot(),before)
+
+    def test_clarifications_and_unsupported_commands(self):
+        before = self.snapshot()
+        for phrase, field in [
+            ("Sold three Snake Plants for 200 rupees","priceBasis"),("Sold 2 SP","price"),
+            ("Sell SP","quantity"),("Sell MP for 120 each","quantity"),
+            ("Sell 3 SP at 200 each","price"),("Sell 1 unknown","productId"),("sell 2 plant","productId"),
+            ("Sell 99 SP","quantity"),("Sell 0 MP","quantity"),("Sell -2 MP","command"),
+            ("Sell 1.5 MP","command"),("sell 2 MP and add 1 MP","command"),
+            ("Sell 2 MP SP","command"),("sell 2 MP sell 1","command"),
+            ("order pizza","command"),("do not sell 2 MP","command"),("Add 2 MP for ₹40","purchaseCost")
+        ]:
+            with self.subTest(phrase=phrase):
+                result = self.interpret(phrase)
+                self.assertIn(field,result["missingInformation"])
+                self.assertTrue(result["requiresClarification"])
+                self.assertFalse(result["requiresConfirmation"])
+                self.assertIsNone(result["preview"])
+        self.assertEqual(self.snapshot(),before)
+
+    def test_command_input_validation_and_catalog_source(self):
+        for invalid in [{"text":" "},{"text":"a"*401},{"text":"sell 2 MP","language":"fr"},
+                        {"text":"sell 2 MP","totalPaise":1}]:
+            self.assertEqual(self.api("commands/interpret",invalid)[0],422)
+        with connection(self.path,write=True) as db:
+            db.execute("UPDATE products SET en='Jade',bn='জেড' WHERE id='MP'")
+        self.assertEqual(self.interpret("Stock of Jade")["productId"],"MP")
+        self.assertTrue(self.interpret("Sell 2 Money Plant")["requiresClarification"])
+        self.assertEqual(self.interpret("জেড কত আছে")["availableStock"],46)

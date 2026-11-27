@@ -2,11 +2,19 @@ from datetime import date
 from fastapi import APIRouter, Request, Response
 
 from . import inventory
+from .commands import Command, Interpretation, provider
 from .database import connection
 from .schemas import Entry, SaleEntry
 from .transactions import record
 
 router = APIRouter(prefix="/api")
+
+
+@router.post("/commands/interpret", response_model=Interpretation)
+def interpret(command: Command, request: Request):
+    with connection(request.app.state.path) as db:
+        db.execute("PRAGMA query_only = ON")
+        return provider.interpret(command, inventory.products(db), inventory.daily(db))
 
 
 @router.get("/health")
